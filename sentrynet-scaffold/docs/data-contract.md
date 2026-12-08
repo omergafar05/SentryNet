@@ -1,8 +1,8 @@
 # SentryNet Data Contract
 
-This document describes the two data formats other components (a backend, a
-dashboard) rely on: the flow CSV that the capture pipeline writes, and the JSON
-that the detector returns.
+This document describes the data formats other components (a backend, a
+dashboard) rely on: the flow CSV that the capture pipeline writes, the JSON
+that the detector returns, and the incident records built from them.
 
 ## 1. Flow CSV
 
@@ -63,7 +63,67 @@ Illustrative record for a SYN scan:
 Scores depend on the baseline the model was trained on, so the numbers above
 will differ for your own traffic. Missing values are returned as `null`.
 
-## 3. Commands
+## 3. Incident JSON
+
+Produced by `python -m sentrynet.triage.incidents`, or by
+`sentrynet.triage.incidents.build_incidents()` from Python. One record per flow
+the detector flagged, most anomalous first. Each new incident can also be
+appended to a JSONL log (one JSON object per line, with an added `logged_at`
+timestamp). Incidents already in the log, matched by `id`, are skipped.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | `window-src_ip-dst_ip`, unique per flow window |
+| `window` | int | Window index (see the flow CSV) |
+| `window_start_utc` | string or null | ISO timestamp of the window start |
+| `src_ip`, `dst_ip` | string | Flow endpoints |
+| `anomaly_score` | float | From the detector. Higher means more unusual. |
+| `category` | string | `port_scan`, `syn_flood`, or `unknown` (rule-based) |
+| `severity` | string | `low`, `medium`, or `high` (rule-based, the source of truth) |
+| `reasons` | list of strings | Why the classifier chose that category |
+| `summary` | string | Plain-language summary for an analyst |
+| `likely_attack_type` | string | The summary's attack type |
+| `llm_severity` | string or null | The model's own rating. `null` for template summaries. |
+| `summary_source` | string | `llm` if the Claude API wrote the summary, otherwise `template` |
+| `features` | object | The six model features for the flow |
+
+Example, using the template summary (no API key needed):
+
+```json
+{
+  "id": "1001-10.0.0.66-10.0.0.2",
+  "window": 1001,
+  "window_start_utc": "1970-01-01T01:23:25+00:00",
+  "src_ip": "10.0.0.66",
+  "dst_ip": "10.0.0.2",
+  "anomaly_score": 0.658,
+  "category": "port_scan",
+  "severity": "high",
+  "reasons": [
+    "many destination ports touched (entropy 8.5)",
+    "SYN/ACK ratio 400, so most probes go unanswered",
+    "80.0 SYN packets per second"
+  ],
+  "summary": "Possible port scan from 10.0.0.66 to 10.0.0.2: many destination ports touched (entropy 8.5); SYN/ACK ratio 400, so most probes go unanswered.",
+  "likely_attack_type": "port_scan",
+  "llm_severity": null,
+  "summary_source": "template",
+  "features": {
+    "packet_count": 400,
+    "avg_packet_size": 60.0,
+    "byte_rate": 4800.0,
+    "dst_port_entropy": 8.5,
+    "connection_rate": 80.0,
+    "syn_ack_ratio": 400.0
+  }
+}
+```
+
+The only data sent to the Claude API is the six features, the anomaly score,
+the classification, a window timestamp, and the two IP addresses (checked to be
+valid addresses). Packet payloads are never stored or sent.
+
+## 4. Commands
 
 ```bash
 # Capture flows (needs admin/root)
@@ -74,4 +134,7 @@ python -m sentrynet.detection.train data/baseline_*.csv --out data/baseline_mode
 
 # Score a capture and print anomalies as JSON
 python -m sentrynet.detection.detect data/flows.csv --model data/baseline_model.joblib
+
+# Turn anomalies into incidents (set ANTHROPIC_API_KEY for AI summaries, or add --no-llm)
+python -m sentrynet.triage.incidents data/flows.csv --model data/baseline_model.joblib --log data/incidents.jsonl
 ```
