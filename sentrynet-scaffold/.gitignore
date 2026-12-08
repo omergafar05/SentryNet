@@ -29,3 +29,4 @@ data/*.csv
 
 # Trained models (depend on your own baseline traffic)
 data/*.joblib
+data/*.jsonl
